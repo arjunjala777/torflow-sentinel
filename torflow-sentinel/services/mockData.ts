@@ -22,44 +22,62 @@ const ASN_DB = [
   { asn: 'AS14061', org: 'DigitalOcean', category: 'Hosting' },
   { asn: 'AS9009', org: 'M247 Ltd', category: 'Hosting' },
   { asn: 'AS24940', org: 'Hetzner Online', category: 'Hosting' },
-  { asn: 'AS1103', org: 'SURFnet', category: 'ISP' }, // Educational ISP often looks like ISP
-  { asn: 'AS55836', org: 'ReliableSite', category: 'Hosting' }
+  { asn: 'AS1103', org: 'SURFnet', category: 'ISP' },
+  { asn: 'AS55836', org: 'ReliableSite', category: 'Hosting' },
 ];
 
-const generateIP = () => Array.from({ length: 4 }, () => Math.floor(Math.random() * 256)).join('.');
-const getRandomItem = <T>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
+const generateIP = () =>
+  Array.from({ length: 4 }, () => Math.floor(Math.random() * 256)).join('.');
+
+const getRandomItem = <T>(arr: T[]): T =>
+  arr[Math.floor(Math.random() * arr.length)];
+
+// safe replacement for crypto.randomUUID (works even if crypto.randomUUID is missing)
+const safeRandomId = () => {
+  const g: any = typeof globalThis !== 'undefined' ? globalThis : {};
+  if (g.crypto && typeof g.crypto.randomUUID === 'function') {
+    return g.crypto.randomUUID();
+  }
+  return 'sess-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+};
 
 export const generateRandomTrace = (query: string): TraceSession => {
   const nodes: TorNode[] = [];
   const packets: PacketMetric[] = [];
-  const sessionId = crypto.randomUUID();
+  const sessionId = safeRandomId();
   const baseTime = Date.now();
   const features: string[] = [];
   const anomalies: string[] = [];
 
   // Path Generation
-  const pathTypes = [NodeType.SOURCE, NodeType.GUARD, NodeType.MIDDLE, NodeType.EXIT, NodeType.DESTINATION];
-  
-  // Logic: Is this a "Cloud" route?
+  const pathTypes = [
+    NodeType.SOURCE,
+    NodeType.GUARD,
+    NodeType.MIDDLE,
+    NodeType.EXIT,
+    NodeType.DESTINATION,
+  ];
+
   let cloudNodeCount = 0;
 
   pathTypes.forEach((type, index) => {
     const country = getRandomItem(COUNTRIES);
     const lat = country.lat + (Math.random() - 0.5) * 5;
     const lng = country.lng + (Math.random() - 0.5) * 5;
-    
+
     let asnData = getRandomItem(ASN_DB);
-    
-    // Logic to enforce realistic TOR patterns
+
     if (type === NodeType.SOURCE || type === NodeType.DESTINATION) {
-        // Endpoints are often ISPs (Residential/Commercial)
-        // Unless it's a hidden service or VPN exit
-        asnData = ASN_DB.filter(a => a.category === 'ISP')[Math.floor(Math.random() * 3)] || asnData;
+      // endpoints: lean toward ISP
+      const ispList = ASN_DB.filter(a => a.category === 'ISP');
+      asnData = ispList[Math.floor(Math.random() * ispList.length)] || asnData;
     } else {
-         // Relays are very often Hosting providers
-        if (Math.random() > 0.3) {
-            asnData = ASN_DB.filter(a => a.category === 'Hosting')[Math.floor(Math.random() * 5)] || asnData;
-        }
+      // relays: mostly hosting providers
+      if (Math.random() > 0.3) {
+        const hostingList = ASN_DB.filter(a => a.category === 'Hosting');
+        asnData =
+          hostingList[Math.floor(Math.random() * hostingList.length)] || asnData;
+      }
     }
 
     if (asnData.category === 'Hosting') cloudNodeCount++;
@@ -75,30 +93,31 @@ export const generateRandomTrace = (query: string): TraceSession => {
       latencyMs: Math.floor(Math.random() * 150) + 20,
       bandwidth: Math.floor(Math.random() * 1000) + 10,
       uptime: 90 + Math.random() * 10,
-      flags: index === 3 ? ['Exit', 'Fast', 'Valid'] : ['Fast', 'Stable', 'Guard']
+      flags: index === 3 ? ['Exit', 'Fast', 'Valid'] : ['Fast', 'Stable', 'Guard'],
     });
   });
 
-  if (cloudNodeCount >= 3) features.push("Cloud-Heavy Route");
+  if (cloudNodeCount >= 3) features.push('Cloud-Heavy Route');
 
   // Packet Simulation
-  let currentSize = 586; 
+  let currentSize = 586;
   const isSpoofed = Math.random() > 0.8;
   const isVpn = Math.random() > 0.7;
 
   if (isVpn) {
-    features.push("VPN Encapsulation Suspected");
-    currentSize += 68; 
+    features.push('VPN Encapsulation Suspected');
+    currentSize += 68;
   }
 
   nodes.forEach((node, idx) => {
     let entropy = 7.8;
+
     if (node.type === NodeType.SOURCE || node.type === NodeType.DESTINATION) {
-      entropy = isVpn ? 7.9 : 4.5; 
+      entropy = isVpn ? 7.9 : 4.5;
     }
 
     if (isSpoofed && node.type === NodeType.MIDDLE) {
-      currentSize += 200; 
+      currentSize += 200;
       anomalies.push(`Packet correlation mismatch at ${node.type}`);
     }
 
@@ -109,18 +128,25 @@ export const generateRandomTrace = (query: string): TraceSession => {
     packets.push({
       hopId: idx,
       nodeId: node.id,
-      timestamp: baseTime + (idx * node.latencyMs),
+      timestamp: baseTime + idx * node.latencyMs,
       sizeBytes: currentSize + Math.floor(Math.random() * 5),
       protocol: 'TCP',
       encrypted: node.type !== NodeType.DESTINATION,
       entropy,
-      flags: idx === 0 ? ['SYN'] : idx === nodes.length - 1 ? ['ACK', 'FIN'] : ['PSH', 'ACK']
+      flags:
+        idx === 0
+          ? ['SYN']
+          : idx === nodes.length - 1
+          ? ['ACK', 'FIN']
+          : ['PSH', 'ACK'],
     });
   });
 
   let status = TrafficStatus.CLEAN;
   if (anomalies.length > 0) status = TrafficStatus.SUSPICIOUS;
-  if (anomalies.length > 2 || (isSpoofed && isVpn)) status = TrafficStatus.MALICIOUS;
+  if (anomalies.length > 2 || (isSpoofed && isVpn)) {
+    status = TrafficStatus.MALICIOUS;
+  }
 
   return {
     id: sessionId,
@@ -130,6 +156,6 @@ export const generateRandomTrace = (query: string): TraceSession => {
     nodes,
     packets,
     anomalies,
-    features
+    features,
   };
 };
